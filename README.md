@@ -20,6 +20,9 @@ python -m pip install .
 Authentication is separate from the REST client. Constructing either object does
 not log in. Tokens stay in memory unless a cache path or persistence callback is supplied.
 The optional file cache uses atomic replacement and owner-only file permissions.
+For token-only sessions, omit the username and password and provide the saved token.
+Use `allow_password_fallback=False` to surface refresh failures directly even
+when the session has credentials for an explicit login.
 
 ```python
 import os
@@ -109,3 +112,27 @@ python -m pytest
 ```
 
 Tests replace network I/O; no Somfy credentials or devices are required.
+
+## Optional async REST client
+
+Install with `python -m pip install 'somfy-protect-api[async]'`. Inside an async
+function, pass an application-owned aiohttp session, stored OAuth data and
+a synchronous callback that checkpoints each token rotation:
+
+```python
+from somfy_protect_api.async_client import SomfyClient
+
+client = SomfyClient(session, stored_token, save_token)
+try:
+    inventory = await client.inventory()
+finally:
+    client.close()
+```
+
+The caller closes the HTTP session. Use explicit login for initial sign-in.
+Refresh never falls back to a password grant. Share a RequestBudget across
+clients when they share a quota. Do not retry a dispatched control command.
+
+For offline testing, install `python -m pip install -e '.[async]' pytest pytest-asyncio aioresponses pytest-socket`
+and run
+`python -m pytest --disable-socket --allow-unix-socket --allow-hosts=127.0.0.1`.
