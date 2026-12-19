@@ -174,15 +174,17 @@ Install the `webrtc` extra for receive-only playback. Use a single
 and call `stop()` on unsubscribe. Call `EventStream.stop_video(site, device)`
 before requesting shutter closure and whenever the shutter is no longer
 confirmed open, including after a failed status refresh. Only one session per stream is supported.
+The viewer peer uses host candidates by default. For remote viewers, pass
+`Playback(viewer_ice_servers=[RTCIceServer(urls="stun:example.org")])`
+with your own aiortc STUN or TURN configuration. Pass `camera_ice_servers`
+to configure a separate fallback for the camera peer when it has no fresh
+or unexpired cached Somfy TURN configuration.
+
 Testing so far covers the Somfy One. Long-running playback remains experimental.
 
 The listener renews its connection after 30 minutes without application
 messages, deferring renewal during playback and provider cooldowns.
-If no session is assigned within four seconds, playback reconnects once,
-checks the camera again and uses a new request ID. An assigned session
-never triggers this retry, even if its media offer is delayed.
-
-After a matching remote hang-up, a connected viewer can keep the same
-browser peer while the camera reconnects. Playback rechecks privacy before
-each start. Recovery delays are 1, 2 and 5 seconds, with a fresh budget
-after 60 seconds from Somfy session assignment to hang-up. Media can pause during the changeover.
+The video call uses the current event connection and makes one start request.
+Both peers must connect and relay the first video frame (or the first audio
+frame for an audio-only viewer) within 25 seconds. If the camera hangs up
+or the connection drops, playback ends and the viewer can start a new call.

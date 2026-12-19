@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import AsyncMock
 
+import pytest
+
 from somfy_protect_api.video import VideoSession
 
 
@@ -67,9 +69,9 @@ def test_flat_and_nested_status_must_agree():
             }
             v.receive(dict(frame, device_id="other"))
             v.receive(dict(frame, device_id="device", site_id="foreign"))
-            assert not v.revoked
+            assert not v.closed.is_set()
             v.receive(dict(frame, device_id="device"))
-            assert v.revoked
+            assert v.closed.is_set()
 
 
 def test_turn_scope_expiry_and_ownership():
@@ -80,10 +82,42 @@ def test_turn_scope_expiry_and_ownership():
     frame = {"key": "video.webrtc.turn.config", "session_id": "ours"}
     for expiry in ("bad", "2000-01-01T00:00:00.000Z"):
         v.receive(dict(frame, turn=dict(config, expires_at=expiry)))
-        assert not cache
+        assert not cache and v.queue.empty()
     config["expires_at"] = "2099-01-01T00:00:00.000Z"
     v.receive(dict(frame, session_id="other", turn=config))
-    assert not cache
+    assert not cache and v.queue.empty()
     v.receive(dict(frame, turn=config))
     assert VideoSession(None, "other", "camera", turn_cache=cache).cached_turn() is None
     assert VideoSession(None, "site", "camera", turn_cache=cache).cached_turn() == config
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote_hang_up", [False, True])
+async def test_keep_alive_reply_and_remote_hang_up(remote_hang_up):
+    video = VideoSession(AsyncMock(), "site", "camera")
+    video.session = "ours"
+    messages = video.messages()
+    item = asyncio.create_task(anext(messages))
+    await asyncio.sleep(0)
+    frame = {"key": "video.webrtc.keep_alive", "session_id": "ours"}
+    video.receive(dict(frame, session_id="unrelated"))
+    video.receive(frame)
+    if remote_hang_up:
+        video.receive(dict(frame, key="video.webrtc.hang_up"))
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(item, 1)
+        assert video.remote_ended
+        video.socket.send_json.assert_not_awaited()
+    else:
+        video.receive(dict(frame, key="video.webrtc.candidate", candidate=None))
+        assert await asyncio.wait_for(item, 1) == ("candidate", None)
+        video.socket.send_json.assert_awaited_once_with(
+            {
+                "key": "video.webrtc.keep_alive",
+                "forward": True,
+                "session_id": "ours",
+                "site_id": "site",
+                "device_id": "camera",
+            }
+        )
+    await messages.aclose()
