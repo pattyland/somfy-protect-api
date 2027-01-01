@@ -12,6 +12,7 @@ from typing import Any
 from aiohttp import ClientSession
 
 from . import protocol
+from .api.model import User
 from ._async_transport import (
     AuthenticationError,
     CommandError,
@@ -443,6 +444,13 @@ class SomfyClient:
                 key = (site_id, device.id)
                 devices[key] = device
         return Inventory(sites, devices)
+
+    async def get_users(self, site_id: str) -> list[User]:
+        """List users and their presence for a site."""
+        return [
+            User(**item)
+            for item in items_payload(await self._rest(protocol.list_users(site_id)))
+        ]
 
     async def set_security(self, site_id: str, level: SecurityLevel) -> None:
         """Set a supported alarm mode once."""

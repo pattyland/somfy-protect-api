@@ -127,9 +127,15 @@ from somfy_protect_api.async_client import SomfyClient
 client = SomfyClient(session, stored_token, save_token)
 try:
     inventory = await client.inventory()
+    users_by_site = {
+        site_id: await client.get_users(site_id) for site_id in inventory.sites
+    }
 finally:
     client.close()
 ```
+
+`get_users(site_id)` returns the same `User` models as the synchronous client,
+including `id`, `display_name`, `present` and `activated` for presence tracking.
 
 The caller closes the HTTP session. Use explicit login for initial sign-in.
 Refresh never falls back to a password grant. Share a RequestBudget across

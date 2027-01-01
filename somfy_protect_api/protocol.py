@@ -46,6 +46,10 @@ def list_devices(site_id: str) -> Request:
     return Request("GET", f"{get_site(site_id).path}/device")
 
 
+def list_users(site_id: str) -> Request:
+    return Request("GET", f"{get_site(site_id).path}/user")
+
+
 def get_device(site_id: str, device_id: str) -> Request:
     return Request("GET", f"{list_devices(site_id).path}/{quote(device_id, safe='')}")
 
