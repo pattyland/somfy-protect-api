@@ -9,7 +9,7 @@ from aiohttp import ClientSession
 from somfy_protect_api.async_client import RateLimitError, RequestBudget, SomfyClient
 from somfy_protect_api.events import EventStream
 
-from .async_fixtures import REFRESH_SNAPSHOT, SITE, SNAPSHOT, mock_shutter, requests
+from .async_fixtures import DEVICE, REFRESH_SNAPSHOT, SITE, SNAPSHOT, mock_shutter, requests
 
 pytestmark = pytest.mark.asyncio
 
@@ -19,6 +19,7 @@ JPEG = b"\xff\xd8fixture-image\xff\xd9"
 @pytest.mark.parametrize(
     "initial,first,second",
     [
+        (JPEG, b"\xff\xd8new\xff\xd9", None),
         (JPEG, JPEG, b"\xff\xd8new\xff\xd9"),
         (JPEG, JPEG, JPEG),
         (JPEG, None, None),
@@ -33,7 +34,6 @@ async def test_fresh_snapshot(http, stored_token, initial, first, second, caplog
         mock_shutter(http, "opened")
         if image:
             http.post(SNAPSHOT, body=image, content_type="image/jpeg")
-            mock_shutter(http, "opened")
         else:
             http.post(SNAPSHOT, status=204)
 
@@ -44,11 +44,16 @@ async def test_fresh_snapshot(http, stored_token, initial, first, second, caplog
     retry = not first or first == initial
     if retry:
         queue(second)
+    expected = second if retry else first
+    changed = bool(expected and expected != initial)
+    if changed:
+        mock_shutter(http, "opened")
     async with ClientSession() as session:
         client = SomfyClient(session, stored_token)
         with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
             result = await client.fresh_snapshot("fixture-site", "fixture-device")
-    expected = second if retry else first
+    assert len(requests(http, "GET", DEVICE)) == 3 + retry + changed
+    assert sum(map(len, http.requests.values())) == 6 + 2 * retry + changed
     assert result == (None if expected == initial else expected)
     assert [args.args[0] for args in sleep.await_args_list] == (
         [4, 2] if retry else [4]
@@ -64,7 +69,6 @@ async def test_fresh_snapshot(http, stored_token, initial, first, second, caplog
     "closed_at,reads,refreshes",
     [
         ("baseline", 0, 0),
-        ("baseline_return", 1, 0),
         ("refresh", 1, 0),
         ("read", 1, 1),
         ("return", 2, 1),
@@ -72,7 +76,7 @@ async def test_fresh_snapshot(http, stored_token, initial, first, second, caplog
 )
 async def test_fresh_snapshot_privacy(http, stored_token, closed_at, reads, refreshes):
     """Stop at a blocked baseline, refresh, delayed read or final check."""
-    stages = ["baseline", "baseline_return", "refresh", "read", "return"]
+    stages = ["baseline", "refresh", "read", "return"]
     for stage in stages:
         if stage == closed_at:
             mock_shutter(http, "closed")

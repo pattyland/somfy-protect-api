@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from aiohttp import ClientSession
 
@@ -565,21 +565,36 @@ class SomfyClient:
             self._pending_capture = None
 
     async def _snapshot_request(
-        self, site_id: str, device_id: str, *, refresh: bool
+        self,
+        site_id: str,
+        device_id: str,
+        *,
+        operation: Literal["read", "refresh", "baseline"] = "read",
+        previous: bytes | None = None,
     ) -> bytes | None:
-        """Reserve None for a blocked request, distinct from an empty response."""
-        operation = "refresh" if refresh else "read"
+        """Return None when blocked and empty bytes for a discarded image."""
         async with self._media_lock:
             try:
                 if not await self._camera_open(site_id, device_id):
                     _LOGGER.debug("Snapshot %s blocked by camera availability or privacy", operation)
                     return None
-                body = await self._capture(site_id, device_id, refresh=refresh)
-                if not refresh and body and not await self._camera_open(site_id, device_id):
+                if operation == "refresh":
+                    return await self._capture(site_id, device_id, refresh=True)
+
+                body = await self._capture(site_id, device_id, refresh=False)
+                if not body:
+                    _LOGGER.debug("Snapshot read returned no JPEG")
+                if operation == "read" and (not body or body == previous):
+                    return b""
+
+                # Under the same lock this check also guards the following refresh,
+                # even if no baseline JPEG was available.
+                if not await self._camera_open(site_id, device_id):
                     _LOGGER.debug("Snapshot discarded after camera state changed")
                     return None
-                if not refresh and not body:
-                    _LOGGER.debug("Snapshot read returned no JPEG")
+                if operation == "baseline":
+                    operation = "refresh"
+                    await self._capture(site_id, device_id, refresh=True)
                 return body
             except PrivacyGuardError:
                 _LOGGER.debug("Snapshot %s interrupted by shutter closure", operation)
@@ -590,26 +605,24 @@ class SomfyClient:
 
     async def snapshot(self, site_id: str, device_id: str) -> bytes | None:
         """Read a JPEG after checking availability and any privacy shutter."""
-        return await self._snapshot_request(site_id, device_id, refresh=False) or None
+        return await self._snapshot_request(site_id, device_id) or None
 
     async def refresh_snapshot(self, site_id: str, device_id: str) -> bool:
         """Request a fresh cloud capture if any privacy shutter is open."""
-        return await self._snapshot_request(site_id, device_id, refresh=True) is not None
+        return await self._snapshot_request(site_id, device_id, operation="refresh") is not None
 
     async def fresh_snapshot(self, site_id: str, device_id: str) -> bytes | None:
         """Request one capture and return a changed JPEG, or None if unconfirmed."""
-        previous = await self._snapshot_request(site_id, device_id, refresh=False)
-        if previous is None or not await self.refresh_snapshot(site_id, device_id):
+        previous = await self._snapshot_request(site_id, device_id, operation="baseline")
+        if previous is None:
             return None
 
         # The refresh acknowledgement can precede publication by several seconds.
         # Leave the media lock free for shutter commands between guarded reads.
         for delay in (4, 2):
             await asyncio.sleep(delay)
-            image = await self._snapshot_request(site_id, device_id, refresh=False)
-            if image is None:
-                return None
-            if image and image != previous:
+            image = await self._snapshot_request(site_id, device_id, previous=previous)
+            if image != b"":
                 return image
         _LOGGER.debug("Snapshot refresh produced no changed JPEG within the polling window")
         return None
